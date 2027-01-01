@@ -12,7 +12,7 @@ const SKIP = /log-?out|sign-?out|delete|remove|cancel|탈퇴|삭제/i
 const SAFE = /^(page|p|size|per_?page|limit|offset|cursor|sort|order_?by|dir|lang|locale|_|t|v|utm_\w+|fbclid|gclid)$/i
 const SEARCH = /^(s|q|query|search|keyword|kw|word|검색어?)$/i
 const OWNER = /(^|[._\]])(user|owner|member|customer|account|buyer)(_?id|_?no|_?uuid)?$/i
-const Z = { maxOutputLength: 20e6 }, MAX = 20e6, LOCK_AT = 5, LOCK_MS = 10 * 60e3
+const Z = { maxOutputLength: 20e6 }, MANY = 50000, MAX = 20e6, LOCK_AT = 5, LOCK_MS = 10 * 60e3
 const MAIL = /^[\w.+-]{1,64}@[\w-]+(\.[\w-]+)*\.[a-z]{2,24}$/i
 const norm = s => String(s).replace(/\s+/g, ' ').trim()
 const hash = s => createHash('sha256').update(String(s)).digest('hex').slice(0, 16)
@@ -82,11 +82,12 @@ export class Captain {
   constructor({ target, port, listen = '127.0.0.1', behindProxy = false }) { this.listen = listen; this.behindProxy = behindProxy; this.t = new URL(target); this.port = port; this.mode = 'off'; this.rules = null; this.seen = []; this.log = []; this.who = null; this.cache = new Map(); this.bad = new Map(); this.onEvent = null; this.strict = true }
   reset() { this.cache.clear(); this.bad.clear() }
   ask(path, headers, method = 'GET', body) {
+    const timeout = this.busy ? 60000 : 15000
     const h = { ...headers, host: headers.host || this.t.host, 'accept-encoding': 'identity' }   // 가게 이름(host)은 손님이 친 그대로
     for (const k of ['if-none-match', 'if-modified-since', 'range', 'connection', 'transfer-encoding', 'content-length', 'expect', 'upgrade', 'x-original-url', 'x-rewrite-url', 'x-http-method-override', 'x-http-method', 'x-method-override']) delete h[k]
     if (body?.length) h['content-length'] = body.length
     return new Promise((ok, no) => {
-      const q = http.request({ host: this.t.hostname, port: this.t.port, path, method, headers: h, timeout: 15000 }, r => { const b = []; let size = 0; r.on('data', d => { if ((size += d.length) > MAX) { q.destroy(new Error('너무 큼')); return } b.push(d) }); r.on('end', () => {
+      const q = http.request({ host: this.t.hostname, port: this.t.port, path, method, headers: h, timeout }, r => { const b = []; let size = 0; r.on('data', d => { if ((size += d.length) > MAX) { q.destroy(new Error('너무 큼')); return } b.push(d) }); r.on('end', () => {
         let buf = Buffer.concat(b); const e = r.headers['content-encoding']
         try { if (e === 'gzip') buf = zlib.gunzipSync(buf, Z); else if (e === 'br') buf = zlib.brotliDecompressSync(buf, Z); else if (e === 'deflate') buf = zlib.inflateSync(buf, Z); else if (e && e !== 'identity') return no(new Error('모르는 포장')); if (e) delete r.headers['content-encoding'] } catch (x) { return no(x) }
         ok({ status: r.statusCode, headers: r.headers, buf, type: r.headers['content-type'] || '' }) }); r.on('error', no) })
@@ -100,8 +101,8 @@ export class Captain {
     try {
       const b = []; let size = 0; for await (const d of r) { if ((size += d.length) > 50e6) throw new Error('너무 큼'); b.push(d) }
       const body = Buffer.concat(b), live = this.mode === 'watch' || this.mode === 'guard', guard = this.mode === 'guard', rt = routeOf(r.url)
-      const stop = (why, html) => {
-        this.note(r, rt, why, guard); if (!guard) return false
+      const stop = (why, html, soft) => {
+        this.note(r, rt, why, guard, soft); if (!guard) return false
         w.writeHead(403, { 'content-type': (html ? 'text/html' : 'application/json') + '; charset=utf-8', 'cache-control': 'no-store', 'x-captain': 'blocked' })
         w.end(html ? '<!doctype html><meta charset="utf-8"><title>내보내지 않았습니다</title><p>본인 정보가 아니라서 내보내지 않았습니다.<br>Not released: this does not belong to you.</p>' : JSON.stringify({ error: 'not_yours', message: '본인 정보가 아니라서 내보내지 않았습니다. / Not released: this does not belong to you.' })); return true
       }
@@ -109,12 +110,12 @@ export class Captain {
       if (live && (rt.odd || !/^(GET|HEAD|OPTIONS)$/.test(r.method))) r.cap = this.tag(r, await this.identity(r.headers))
       if (live && rt.odd && stop('수상한 주소 꼴', wantsHtml)) return
       // 남의 것을 고치거나 지우려는 요청은 가게에 넘기기 전에 본다
-      if (live && !/^(GET|HEAD|OPTIONS)$/.test(r.method)) { const v = await this.before(r, rt, body.toString()); if (!v.ok && stop(v.why, wantsHtml)) return }
+      if (live && !/^(GET|HEAD|OPTIONS)$/.test(r.method)) { const v = await this.before(r, rt, body.toString()); if (!v.ok && stop(v.why, wantsHtml, v.soft)) return }
       const a = await this.ask(r.url, r.headers, r.method, body), h = { ...a.headers }; delete h['transfer-encoding']; delete h['content-length']; delete h.connection
       if (a.headers['set-cookie'] || !/^(GET|HEAD|OPTIONS)$/.test(r.method)) this.cache.clear()
       const text = readText(a.buf, a.type)
-      if (this.mode === 'learn' && this.who && a.status < 300 && text !== null) this.seen.push({ who: this.who, method: r.method, url: r.url, headers: Captain.clean(r.headers), ls: leaves(text, a.type) })
-      if (live) { const v = await this.judge(r, rt, a, text, body.toString()); if (!v.ok && stop(v.why, /html/.test(a.type))) return }
+      if (this.mode === 'learn' && this.who && a.status < 300 && text !== null) this.seen.push({ who: this.who, method: r.method, url: r.url, headers: Captain.clean(r.headers), ls: leaves(text, a.type).slice(0, MANY) })
+      if (live) { const v = await this.judge(r, rt, a, text, body.toString()); if (!v.ok && stop(v.why, /html/.test(a.type), v.soft)) return }
       let out = a.buf; const ae = r.headers['accept-encoding'] || ''
       if (live && text !== null && out.length > 1400 && r.method !== 'HEAD' && a.status === 200 && /\bgzip\b/.test(ae)) { out = await gzip(out, { level: 5 }); h['content-encoding'] = 'gzip'; h.vary = h.vary ? h.vary + ', Accept-Encoding' : 'Accept-Encoding'; if (h.etag && !/^W\//.test(h.etag)) h.etag = 'W/' + h.etag }
       w.writeHead(a.status, h); w.end(r.method === 'HEAD' ? undefined : out)
@@ -124,16 +125,17 @@ export class Captain {
   tag(r, who) { const k = this.rules?.me.keys[0]?.path; return who?.[k] ? 'u' + hash(who[k]) : 'i' + hash(this.from(r)) }
   // 앞에 다른 서버가 서 있으면(--behind-proxy) 그 서버가 적어 준 손님 주소를 쓴다
   from(r) { return (this.behindProxy && String(r.headers['x-forwarded-for'] || '').split(',').pop().trim()) || r.socket.remoteAddress }
-  note(r, rt, why, blocked) {
+  note(r, rt, why, blocked, soft) {
     const e = { at: Date.now(), route: rt.sig.slice(0, 200), why, blocked, who: r.cap || 'i' + hash(this.from(r)) }
     this.log.push(e); if (this.log.length > 1000) this.log.shift(); this.onEvent?.(e, this.from(r))
-    if (!/잠긴 손님|아직 안 배운|못 보던 조건/.test(why)) this.mark(e.who, rt.ids.join() + rt.path)
+    if (!soft && !/잠긴 손님|아직 안 배운|못 보던 조건/.test(why)) this.mark(e.who, rt.ids.join() + rt.path)
   }
   mark(tag, what) { const now = Date.now(); if (this.bad.size > 5000) this.bad.clear(); const m = this.bad.get(tag) || new Map(); for (const [k, t] of m) if (now - t > LOCK_MS) m.delete(k); if (m.size < 100) m.set(hash(what), now); this.bad.set(tag, m); return m.size }
   locked(tag) { const m = this.bad.get(tag), now = Date.now(); return !!m && [...m.values()].filter(t => now - t < LOCK_MS).length >= LOCK_AT }
 
   // ── 배우기: 시험 손님 A · B(있으면 직원 S)가 둘러본 것만 보고 규칙을 만든다
-  async learn() {
+  async learn() { if (this.busy) return { ok: false, why: 'busy' }; this.busy = true; try { return await this.study() } finally { this.busy = false } }
+  async study() {
     const G = this.seen.filter(x => x.method === 'GET').map(x => ({ ...x, r: routeOf(x.url) })), by = {}
     for (const x of G) (by[x.r.sig] ||= []).push(x)
     const of = (l, w) => l.filter(x => x.who === w), R = {}, ask = []
@@ -177,10 +179,10 @@ export class Captain {
           const vals = x => x.ls.filter(z => z.path === path).map(z => z.val), all = [...A, ...B]
           if (all.every(x => vals(x).length && vals(x).every(v => v === k.A || v === k.B)) && shared.every(x => String(vals(x)) === String(vals(B.find(y => y.url === x.url))))) own = { path, key: k.path, score: 3, weak: false }
         }
-        if (own) { R[sig] = { kind: 'owned', owner: own, ticket: null, staff: !!S.length && !!role, hole: true, paths: [...new Set([...A, ...B].flatMap(x => x.ls.filter(z => pii(z.val).length).map(z => z.path)))] }; ask.push({ sig, url: both[0].url }); continue }
+        if (own) { R[sig] = { kind: 'owned', owner: own, ticket: null, staff: !!S.length && !!role, hole: true, paths: [...new Set([...A, ...B].flatMap(x => x.ls.filter(z => pii(z.val).length).map(z => z.path)))] }; R[sig].pending = true; ask.push({ sig, url: both[0].url }); continue }
         // 주인 칸이 없는데 로그인해야만 열리면, 대답을 듣기 전까지 잡아 둔다
         const closed = await this.ask(both[0].url, Captain.bare(both[0].headers)).then(x => x.status >= 300, () => true)
-        if (closed && !both[0].ls.some(z => z.empty)) { R[sig] = { kind: 'unknown', hole: true }; ask.push({ sig, url: both[0].url }); continue }
+        if (closed && !both[0].ls.some(z => z.empty)) { R[sig] = { kind: 'unknown', hole: true }; R[sig].pending = true; ask.push({ sig, url: both[0].url }); continue }
       }
       const hollow = A.some(x => x.ls.some(z => z.empty)) && A[0]?.r.ids.length > 0
       if (pairSame && shared.length === A.length && !hollow) { R[sig] = { kind: A.some(x => x.ls.some(z => !z.empty)) && !A.some(x => x.ls.some(z => z.empty && /^\$(\.(data|items|list|results?|rows|records|content))?\[\]$/.test(z.path))) ? 'public' : 'unknown', paths: [...new Set(A.flatMap(x => x.ls.filter(z => pii(z.val).length).map(z => z.path)))] }; continue }   // 둘 다 빈 목록이면 아직 모른다
@@ -193,7 +195,7 @@ export class Captain {
       const cross = []
       if (!self) for (const [x, o] of [...A.map(x => [x, B[0] || G.find(g => g.who === 'B')]), ...B.map(x => [x, A[0] || G.find(g => g.who === 'A')])]) {
         if (SKIP.test(x.url) || shared.some(s => s.url === x.url) || !o) continue
-        const c = await this.ask(x.url, o.headers).catch(() => null); cross.push({ x, open: !!c && c.status < 300, ls: c && c.status < 300 ? leaves(readText(c.buf, c.type) || '', c.type) : null })
+        const c = await this.ask(x.url, o.headers).catch(() => null); cross.push({ x, open: !!c && c.status < 300, ls: c && c.status < 300 ? leaves(readText(c.buf, c.type) || '', c.type).slice(0, MANY) : null })
       }
       const cand = []
       const own = [...A, ...B].filter(x => !shared.some(s => s.url === x.url) || self)
@@ -218,14 +220,14 @@ export class Captain {
       const paths = [...new Set(own.flatMap(x => x.ls.filter(z => pii(z.val).length).map(z => z.path)))]
       R[sig] = { kind: self ? 'self' : 'owned', paths, owner, ticket, staff: !!S.length && !!role, hole: cross.some(c => c.open) }
       if (!self && A.length && [...A, ...B].every(x => /\.(js|mjs|css|png|jpe?g|webp|svg|gif|ico|woff2?)$/.test(x.r.path)) && !owner) { R[sig] = { kind: 'public', paths }; continue }
-      if (!self && R[sig].hole) ask.push({ sig, url: (A[0] || B[0]).url })
+      if (!self && R[sig].hole) { R[sig].pending = true; ask.push({ sig, url: (A[0] || B[0]).url }) }
       if (!self && !owner && !ticket) R[sig].kind = 'unknown'
     }
     this.rules = { me: { url: best.url, sig: best.sig, keys: best.keys.map(k => ({ path: k.path, rank: k.rank })) }, role, R, open: [...open] }; this.seen = []
     return { ok: true, ask, rules: this.rules }
     function hit(ls, path, val) { const g = groups(ls, path); return g.length > 0 && g.every(v => has(v, path, val)) }
   }
-  answer(sig, yes) { if (yes) this.rules.R[sig] = { kind: 'public', paths: null } }
+  answer(sig, yes) { if (!yes && this.rules.R[sig]) delete this.rules.R[sig].pending; if (yes) this.rules.R[sig] = { kind: 'public', paths: null } }
 
   async identity(headers) {
     const h = Captain.clean(headers), key = hash(JSON.stringify(Object.entries(h).filter(([k]) => !/^(user-agent|accept.*|sec-.*|cache-control|pragma|host|dnt|priority)$/.test(k)).sort())), c = this.cache.get(key); if (c && Date.now() - c.at < 5000) return c.v
@@ -272,8 +274,9 @@ export class Captain {
     return ls.every(z => z.empty || z.path.startsWith('머리글') || seen.has(z.val) || (/@value/.test(z.path) && /^[0-9a-f]{8,}$/.test(z.val)))
   }
   async judge(r, rt, a, text, body, pre) {
-    const { role, open } = this.rules, ls = text === null ? [] : leaves(text, a.type), no = why => ({ ok: false, why }), ok = { ok: true }
-    const { rule, extra } = this.find(rt, /html/.test(a.type)), get = pre || /^(GET|HEAD)$/.test(r.method), okay = new Set(open)
+    const { role, open } = this.rules, ls = text === null ? [] : leaves(text, a.type), ok = { ok: true }; let soft = false; const no = why => ({ ok: false, why, soft })
+    const { rule, extra } = this.find(rt, /html/.test(a.type)); soft = !!rule?.pending      // 주인이 아직 대답 안 한 문: 막기는 하되 벌점은 없다
+    const get = pre || /^(GET|HEAD)$/.test(r.method), okay = new Set(open)
     // 모두에게 같은 화면은 연락처가 없으면 누구인지 물을 것도 없다
     if (get && !pre && rule?.kind === 'public' && a.status === 200 && !a.headers['set-cookie'] && (!rule.paths || (text !== null && !/\\u00|&#|%40/.test(text) && !pii(text).length && !pii(Object.values(a.headers).join(' ')).length))) return ok
     const who = await this.identity(r.headers), tag = r.cap = this.tag(r, who), mine = who?.__all || new Set(), isStaff = !!role && who?.__role === role.val

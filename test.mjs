@@ -32,6 +32,7 @@ for (const [n, d] of Object.entries(defs)) {
   c.who = null; const L = await c.learn(); console.log(`\n== 가게 ${n}`); if (!L.ok) { console.log(L); fail++; continue }
   console.log('내 정보:', L.rules.me.sig, '· 직원 표시:', L.rules.role?.path); for (const [k, v] of Object.entries(L.rules.R)) console.log('  ', k.padEnd(28), v.kind, v.owner ? '주인칸 ' + v.owner.path + ' = ' + v.owner.key : '', v.ticket ? '영수증 ' + v.ticket.url + ' ' + v.ticket.path : ''); console.log('질문:', L.ask.map(a => a.sig).join(', '))
   if (process.env.SHOW) continue
+  for (const a of L.ask) c.answer(a.sig, false)      // 주인이 「아니요, 본인만」이라고 답한 상태
   let open = 0; c.mode = 'off'; for (const [i, p] of d.bad) if ((await get(i, p)).ok) open++
   c.mode = 'guard'; let g = 0, x = 0; const wrong = []
   for (const [i, p] of d.good) { const r = await get(i, p); r.ok ? g++ : wrong.push(`손님을 막음 ${i} ${p} ${c.log.at(-1)?.why}`) }

@@ -23,8 +23,11 @@ for (const d of ['notes', 'open']) for (const [n, a, b] of [['각자 자기 것'
   const q = await learn(a.map(x => `/${d}/${x}`), b.map(x => `/${d}/${x}`)); is(`${d} ${n}: 묻는다`, q, [`/${d}/{}`]); is(`${d} ${n}: 셋째 손님 것은 막고 제 것은 통과`, [await get(1, `/${d}/13`), await get(3, `/${d}/13`)], [403, 200])
 }
 is('회원만 보는 글은 묻고', await learn(['/club/5'], ['/club/5']), ['/club/{}']); is('대답 전에는 잡아 둔다', await get(3, '/club/6'), 403); c.answer('/club/{}', true); is('예라고 하면 연다', await get(3, '/club/6'), 200)
+await learn(['/open/11'], ['/open/11']); for (const k of [13, 14, 15, 16, 17, 18]) await get(2, '/open/' + k); is('대답 전에는 막아도 벌점이 없다', [await get(2, '/open/13'), await get(2, '/notes/12'), await get(2, '/me')], [403, 200, 200])
+c.answer('/open/{}', false); for (const k of [13, 14, 15, 16, 17, 18]) await get(2, '/open/' + k); is('아니요라고 한 뒤에는 벌점이 쌓인다', c.locked([...c.bad.keys()].find(k => k[0] === 'u')), true); c.reset()
+{ c.mode = 'learn'; c.seen = []; for (const [w, i] of [['A', 1], ['B', 2]]) { c.who = w; await get(i, '/me'); await get(i, '/notes/1' + i) } c.who = null; const [x, y] = await Promise.all([c.learn(), c.learn()]); is('두 번 눌러도 한 번만 배운다', [x.ok, y.why, !!c.rules.R['/notes/{}']], [true, 'busy', true]) }
 is('둘이 같이 본 공개 글 · 목록과 코드 파일은 안 묻는다', await learn(['/posts/1', '/app.js?v=a1', '/quests?galaxy=g1&tz=9'], ['/posts/1', '/app.js?v=b2', '/quests?galaxy=g1&tz=9']), []); is('다른 공개 글도 열린다', await get(3, '/posts/8'), 200)
-await learn(['/notes/11'], ['/notes/12']); for (let k = 0; k < 6; k++) await get(2, `/p/x${k}%5C..%5Cy`)
+await learn(['/notes/11'], ['/notes/12']); c.answer('/notes/{}', false); for (let k = 0; k < 6; k++) await get(2, `/p/x${k}%5C..%5Cy`)
 is('수상한 주소 벌점은 그 손님에게', [await get(2, '/notes/12'), await get(1, '/notes/11')], [403, 200]); is('같은 곳의 비회원은 멀쩡', [await get(0, '/search', 'POST'), await get(0, '/count', 'POST')], [200, 200])
 c.reset(); for (let k = 0; k < 6; k++) await get(2, `/notes/${k + 2}3`, 'POST'); is('남의 것 고치려던 벌점도 그 손님에게', [await get(2, '/notes/12'), await get(1, '/notes/11'), await get(0, '/count', 'POST')], [403, 200, 200])
 c.reset(); for (let k = 0; k < 8; k++) await get(0, `/p/x${k}%5C..%5Cy`); is('비회원 하나가 비회원 전부를 잠그지 못한다', [await get(0, '/search', 'POST'), await get(1, '/notes/11')], [200, 200])
