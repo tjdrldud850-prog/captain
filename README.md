@@ -56,9 +56,9 @@ We wrote these tests ourselves, so treat them as a start, not as proof.
 | WooCommerce with a deliberately careless invoice plugin | 17 of 24 → 0 | 52 of 52 |
 | OWASP Juice Shop | 5 of 8 → 0 | 51 of 51 |
 | VAmPI | 2 of 2 → 0 | 8 of 8 |
-| Three small fake shops | 26 of 26 → 0 | 104 of 104 |
+| Four small fake sites | 29 of 29 → 0 | 165 of 165 |
 
-A seventh, hostile shop throws 41 tricks at Captain. One still works: see the first point below.
+Another, hostile shop throws 41 tricks at Captain. One still works: see the first point below.
 
 `sh check.sh` runs the local tests, and ends with that one known leak. With Docker, `lab/up.sh` starts the third-party sites without internet access, and `sh check.sh all` includes them. `lab/down.sh` removes them.
 

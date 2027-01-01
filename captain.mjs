@@ -3,14 +3,17 @@
 import http from 'node:http'
 import zlib from 'node:zlib'
 import { createHash } from 'node:crypto'
+import { promisify } from 'node:util'
+const gzip = promisify(zlib.gzip)
 // 이메일 · 휴대전화(+82 포함) · 주민번호. 길이를 묶어 둔 것은 긴 글로 느리게 만드는 공격 때문이다
-const PII = /(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}|(?<!\d)(?:\+?82[-. ]?\(?0?\)?|0)1[016789][-. ]?\d{3,4}[-. ]?\d{4}(?!\d)|(?<!\d)\d{6}-[1-4]\d{6}(?!\d)/g
+const PII = /(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){0,3}\.[a-zA-Z]{2,24}(?![\w-])|(?<!\d)(?:\+?82[-. ]?\(?0?\)?|0)1[016789][-. ]?\d{3,4}[-. ]?\d{4}(?!\d)|(?<!\d)\d{6}-[1-4]\d{6}(?!\d)/g
 const VAR = s => /\d/.test(s) && !/^v\d+$/.test(s)
 const SKIP = /log-?out|sign-?out|delete|remove|cancel|탈퇴|삭제/i
 const SAFE = /^(page|p|size|per_?page|limit|offset|cursor|sort|order_?by|dir|lang|locale|_|t|v|utm_\w+|fbclid|gclid)$/i
 const SEARCH = /^(s|q|query|search|keyword|kw|word|검색어?)$/i
 const OWNER = /(^|[._\]])(user|owner|member|customer|account|buyer)(_?id|_?no|_?uuid)?$/i
 const Z = { maxOutputLength: 20e6 }, MAX = 20e6, LOCK_AT = 5, LOCK_MS = 10 * 60e3
+const MAIL = /^[\w.+-]{1,64}@[\w-]+(\.[\w-]+)*\.[a-z]{2,24}$/i
 const norm = s => String(s).replace(/\s+/g, ' ').trim()
 const hash = s => createHash('sha256').update(String(s)).digest('hex').slice(0, 16)
 // 같은 번호를 다르게 적은 것을 하나로
@@ -90,6 +93,7 @@ export class Captain {
       q.on('timeout', () => q.destroy(new Error('느림'))); q.on('error', no); if (body?.length) q.write(body); q.end()
     })
   }
+  static bare(h) { const o = {}; for (const k in h) if (/^(host|accept|accept-language|user-agent)$/.test(k)) o[k] = h[k]; return o }
   static clean(h) { const o = { ...h }; for (const k of ['content-type', 'content-length', 'referer', 'origin']) delete o[k]; return o }
   start() { return new Promise((k, no) => { this.s = http.createServer((r, w) => this.handle(r, w)).listen(this.port, this.listen, k).on('error', no) }) }
   async handle(r, w) {
@@ -110,7 +114,9 @@ export class Captain {
       const text = readText(a.buf, a.type)
       if (this.mode === 'learn' && this.who && a.status < 300 && text !== null) this.seen.push({ who: this.who, method: r.method, url: r.url, headers: Captain.clean(r.headers), ls: leaves(text, a.type) })
       if (live) { const v = await this.judge(r, rt, a, text, body.toString()); if (!v.ok && stop(v.why, /html/.test(a.type))) return }
-      w.writeHead(a.status, h); w.end(r.method === 'HEAD' ? undefined : a.buf)
+      let out = a.buf; const ae = r.headers['accept-encoding'] || ''
+      if (live && text !== null && out.length > 1400 && r.method !== 'HEAD' && a.status === 200 && /\bgzip\b/.test(ae)) { out = await gzip(out, { level: 5 }); h['content-encoding'] = 'gzip'; h.vary = h.vary ? h.vary + ', Accept-Encoding' : 'Accept-Encoding'; if (h.etag && !/^W\//.test(h.etag)) h.etag = 'W/' + h.etag }
+      w.writeHead(a.status, h); w.end(r.method === 'HEAD' ? undefined : out)
     } catch (e) { this.err = e; try { if (!w.headersSent) w.writeHead(503, { 'x-captain': 'error' }); w.end() } catch {} }
   }
   // 누구인지 모르면 접속한 곳으로 센다
@@ -120,7 +126,7 @@ export class Captain {
   note(r, rt, why, blocked) {
     const e = { at: Date.now(), route: rt.sig.slice(0, 200), why, blocked, who: r.cap || 'i' + hash(this.from(r)) }
     this.log.push(e); if (this.log.length > 1000) this.log.shift(); this.onEvent?.(e, this.from(r))
-    if (why !== '잠긴 손님') this.mark(e.who, rt.ids.join() + rt.path)
+    if (!/잠긴 손님|아직 안 배운|못 보던 조건/.test(why)) this.mark(e.who, rt.ids.join() + rt.path)
   }
   mark(tag, what) { const now = Date.now(); if (this.bad.size > 5000) this.bad.clear(); const m = this.bad.get(tag) || new Map(); for (const [k, t] of m) if (now - t > LOCK_MS) m.delete(k); if (m.size < 100) m.set(hash(what), now); this.bad.set(tag, m); return m.size }
   locked(tag) { const m = this.bad.get(tag), now = Date.now(); return !!m && [...m.values()].filter(t => now - t < LOCK_MS).length >= LOCK_AT }
@@ -132,15 +138,24 @@ export class Captain {
     const of = (l, w) => l.filter(x => x.who === w), R = {}, ask = []
     const open = new Set(), va = new Set(G.filter(x => x.who === 'A').flatMap(x => x.ls.flatMap(z => pii(z.val)))), vb = new Set(G.filter(x => x.who === 'B').flatMap(x => x.ls.flatMap(z => pii(z.val)))); for (const m of va) if (vb.has(m)) open.add(hash(m))   // 둘 다에게 보인 연락처 = 가게 연락처
     // 1) 「나는 누구」를 알려 주는 화면 찾기
-    let best = null
+    const found = []
     for (const [sig, l] of Object.entries(by)) {
       const a = of(l, 'A')[0], b = of(l, 'B')[0]; if (!a || !b || a.r.ids.length || a.url !== b.url) continue
       const keys = []
-      for (const x of a.ls) { if (x.group || x.path.includes('[]')) continue; const y = b.ls.find(y => y.path === x.path); if (!y || y.val === x.val) continue
-        const rank = /@/.test(x.val) && /^\S+$/.test(x.val) ? 3 : /(^|[._])(id|uuid|uid|no)$|user_?id|member/i.test(x.path) ? 3 : PII.test(x.val) ? 1.5 : /name|nick|이름/i.test(x.path) ? 1 : 0.2; PII.lastIndex = 0
+      const once = (l, p) => l.filter(z => z.path === p).length === 1                 // 여러 번 나오는 칸(링크 목록 따위)은 사람을 가리키지 않는다
+      for (const x of a.ls) { if (x.group || x.path.includes('[]') || x.path.includes('@href') || !once(a.ls, x.path) || !once(b.ls, x.path)) continue; const y = b.ls.find(y => y.path === x.path); if (y.val === x.val) continue
+        const rank = MAIL.test(x.val) && MAIL.test(y.val) ? 3 : /(^|[._])(id|uuid|uid|no)$|user_?id|member/i.test(x.path) ? 3 : PII.test(x.val) ? 1.5 : /name|nick|이름/i.test(x.path) ? 1 : 0.2; PII.lastIndex = 0
         keys.push({ path: x.path, rank, A: x.val, B: y.val }) }
       const score = keys.reduce((s, k) => s + (k.rank >= 1 ? k.rank : 0), 0)
-      if (score && (!best || score > best.score)) best = { sig, url: a.url, keys: keys.filter(k => k.rank >= 1).sort((a, b) => b.rank - a.rank || /id|no$/i.test(b.path) - /id|no$/i.test(a.path)), score, sample: { a, b, s: of(l, 'S')[0] } }
+      if (score) found.push({ sig, url: a.url, keys: keys.filter(k => k.rank >= 1).sort((a, b) => b.rank - a.rank || /id|no$/i.test(b.path) - /id|no$/i.test(a.path)), score, sample: { a, b, s: of(l, 'S')[0] } })
+    }
+    // 정말 그 사람을 알려 주는지 다시 물어본다: 손님마다 늘 같은 답이고, 로그인을 안 하면 안 나와야 한다
+    const peek = async (url, h) => { const c = await this.ask(url, h).catch(() => null); return c && c.status < 300 ? leaves(readText(c.buf, c.type) || '', c.type) : [] }
+    let best = null
+    for (const f of found.sort((a, b) => b.score - a.score)) {
+      const [la, lb, ln] = [await peek(f.url, f.sample.a.headers), await peek(f.url, f.sample.b.headers), await peek(f.url, Captain.bare(f.sample.a.headers))], v = (l, k) => l.find(z => z.path === k.path)?.val
+      f.keys = f.keys.filter(k => v(la, k) === k.A && v(lb, k) === k.B && v(ln, k) !== k.A && v(ln, k) !== k.B)
+      if (f.keys.some(k => k.rank >= 1.5)) { best = f; break }
     }
     if (!best) return { ok: false, why: '「내 정보」 화면을 못 찾았어요' }
     let role = null; const { a: sa, b: sb, s: ss } = best.sample
@@ -152,7 +167,12 @@ export class Captain {
       const sameView = (x, y) => JSON.stringify(x.ls.filter(z => !isLayout(z)).map(z => [z.path, z.val])) === JSON.stringify(y.ls.filter(z => !isLayout(z)).map(z => [z.path, z.val]))
       const isLayout = z => /header|nav/.test(z.path)
       const shared = A.filter(x => B.some(y => y.url === x.url)), pairSame = shared.length && shared.every(x => sameView(x, B.find(y => y.url === x.url)))
-      if (pairSame && shared.length === A.length) { R[sig] = { kind: A.some(x => x.ls.some(z => !z.empty)) && !A.some(x => x.ls.some(z => z.empty && /^\$(\.(data|items|list|results?|rows|records|content))?\[\]$/.test(z.path))) ? 'public' : 'unknown', paths: [...new Set(A.flatMap(x => x.ls.filter(z => pii(z.val).length).map(z => z.path)))] }; continue }   // 둘 다 빈 목록이면 아직 모른다
+      const hollow = A.some(x => x.ls.some(z => z.empty)) && A[0]?.r.ids.length > 0
+      if (pairSame && shared.length === A.length && !hollow) { R[sig] = { kind: A.some(x => x.ls.some(z => !z.empty)) && !A.some(x => x.ls.some(z => z.empty && /^\$(\.(data|items|list|results?|rows|records|content))?\[\]$/.test(z.path))) ? 'public' : 'unknown', paths: [...new Set(A.flatMap(x => x.ls.filter(z => pii(z.val).length).map(z => z.path)))] }; continue }   // 둘 다 빈 목록이면 아직 모른다
+      if (A.length && B.length && A[0].r.ids.length && shared.length === A.length && B.every(y => A.some(x => x.url === y.url))) {
+        const bare = [...A, ...B].some(x => x.ls.some(z => z.empty)) ? [...new Set(A.map(x => hash(x.r.ids.join())))] : null      // 빈 목록이었으면 그 조건 그대로일 때만
+        R[sig] = { kind: 'common', only: bare }; continue
+      }
       const self = !A[0]?.r.ids.length && !B[0]?.r.ids.length
       // 서로 바꿔 열어 보기(내 시험 계정 둘끼리, 보기만): 안 바뀌는 칸이 그 물건의 주인 칸
       const cross = []
@@ -226,9 +246,20 @@ export class Captain {
         const g = await this.judge(r, routeOf(url), x.a, x.text, '', true); if (!g.ok) return { ok: false, why: '남의 것에 끼워 넣으려 함' } } }
     return { ok: true }
   }
+  // 로그인하지 않은 사람에게도 똑같이 보이는가
+  async asStranger(r, a, text, ls, who) {
+    if (!who) return true
+    const n = await this.ask(r.url, Captain.bare(r.headers)); if (n.status !== a.status) return false
+    if (n.buf.equals(a.buf)) return true
+    const t = readText(n.buf, n.type); if (text === null || t === null) return false
+    const me = await this.ask(this.rules.me.url, { ...Captain.clean(r.headers), accept: '*/*' }), seen = new Set([...leaves(t, n.type), ...leaves(readText(me.buf, me.type) || '', me.type)].map(z => z.val))
+    return ls.every(z => z.empty || z.path.startsWith('머리글') || seen.has(z.val) || (/@value/.test(z.path) && /^[0-9a-f]{8,}$/.test(z.val)))
+  }
   async judge(r, rt, a, text, body, pre) {
     const { role, open } = this.rules, ls = text === null ? [] : leaves(text, a.type), no = why => ({ ok: false, why }), ok = { ok: true }
     const { rule, extra } = this.find(rt, /html/.test(a.type)), get = pre || /^(GET|HEAD)$/.test(r.method), okay = new Set(open)
+    // 모두에게 같은 화면은 연락처가 없으면 누구인지 물을 것도 없다
+    if (get && !pre && rule?.kind === 'public' && a.status === 200 && !a.headers['set-cookie'] && (!rule.paths || (text !== null && !/\\u00|&#|%40/.test(text) && !pii(text).length && !pii(Object.values(a.headers).join(' ')).length))) return ok
     const who = await this.identity(r.headers), tag = r.cap = this.tag(r, who), mine = who?.__all || new Set(), isStaff = !!role && who?.__role === role.val
     for (const [k, v] of Object.entries(a.headers)) if (k !== 'set-cookie') ls.push({ path: '머리글.' + k, val: String(v).replace(/%40/g, '@'), group: '', arr: '' })
     // 지금 막 로그인했으면 새 열쇠로 누구인지 다시 본다
@@ -242,7 +273,9 @@ export class Captain {
       for (const m of f) if (this.mark('p' + tag, m) >= LOCK_AT) return no('공개 화면에서 연락처를 모으고 있음')
       return ok
     }
-    if (this.locked(tag)) return no('잠긴 손님')
+    let same; const bareSame = async () => same ??= await this.asStranger(r, a, text, ls, who)
+    if (this.locked(tag) && !/^(text\/(css|javascript)|application\/javascript|image\/|font\/)/.test(a.type) && !(get && !foreign().length && await bareSame())) return no('잠긴 손님')
+    if (get && rule?.kind === 'common' && (!rule.only || rule.only.includes(hash(rt.ids.join())))) return foreign().length ? no('못 보던 칸에 남의 연락처') : ok
     if (rule?.kind === 'staff') return no('직원만 보는 곳')
     if (get && (rule?.kind === 'owned' || rule?.kind === 'self')) {
       const odd = extra.length && (!/html/.test(a.type) || rt.q.some(([k, v]) => extra.includes(k) && /\d/.test(v)))
@@ -256,25 +289,23 @@ export class Captain {
     }
     // 처음 보는 문
     const f = foreign(), sent = new Set(get ? [] : pii(body))
-    if (f.some(m => !sent.has(m))) return no('처음 보는 문에서 남의 연락처')
+    const aimed = rt.ids.filter(i => !rt.q.some(([k, v]) => v === i && SAFE.test(k))).length > 0
+    if (f.some(m => !sent.has(m))) {
+      // 안내문에 적힌 가게 연락처: 아무도 안 가리키고, 로그인 안 해도 같고, 한두 개뿐이면 봐준다. 모으기 시작하면 막는다
+      if (!(get && !aimed && f.length <= 2 && await bareSame())) return no('처음 보는 문에서 남의 연락처')
+      for (const m of f) if (this.mark('p' + tag, m) >= LOCK_AT) return no('공개 화면에서 연락처를 모으고 있음')
+      return ok
+    }
     if (f.length && this.mark('e' + tag, f[0]) >= 3) return no('연락처를 넣어 가며 캐고 있음')
     const key = this.rules.me.keys.find(k => k.rank === 3 && !/@|mail/i.test(k.path)), id = key && who?.[key.path], own = ls.filter(z => OWNER.test(z.path) && /\d/.test(z.val))
-    if (id && own.some(z => z.val !== id && !z.path.includes('[]'))) return no('처음 보는 문에서 남의 물건')
+    if (id && own.some(z => z.val !== id && !z.path.includes('[]')) && !(get && await bareSame())) return no('처음 보는 문에서 남의 물건')
     if (!get || !who || !this.strict) return ok
     // 로그인 없이도 똑같이 보이면 공개 화면. 로그인해야만 보이는데 배운 적 없으면 본인 것이라는 증거가 있을 때만 내보낸다
     // 아무도 가리키지 않는 문(번호도 조건도 없음)은 노릴 수가 없다. 단, 남의 주인 표시가 섞여 있으면 안 된다
-    const aimed = rt.ids.filter(i => !rt.q.some(([k, v]) => v === i && SAFE.test(k))).length > 0
     if (!aimed && text !== null && !(id && own.some(z => z.val !== id))) return ok
     if (text === null && /^(image|audio|video|font)\//.test(a.type) && !rt.ids.length) return ok
     if (id && own.length && !/html/.test(a.type) && own.every(z => z.val === id) && [...new Set(own.map(z => z.path))].every(p => groups(ls.filter(z => !z.path.startsWith('머리글')), p, true).every(v => v.length))) return ok
-    const bare = { ...Captain.clean(r.headers) }; for (const k of Object.keys(bare)) if (!/^(host|accept|accept-language|user-agent)$/.test(k)) delete bare[k]
-    const n = await this.ask(r.url, bare); if (n.status === a.status) {
-      if (n.buf.equals(a.buf)) return ok
-      const t = readText(n.buf, n.type); if (text !== null && t !== null) {
-        const me = await this.ask(this.rules.me.url, { ...Captain.clean(r.headers), accept: this.rules.me.accept || '*/*' }), seen = new Set([...leaves(t, n.type), ...leaves(readText(me.buf, me.type) || '', me.type)].map(z => z.val))
-        if (ls.every(z => z.empty || z.path.startsWith('머리글') || seen.has(z.val) || (/@value/.test(z.path) && /^[0-9a-f]{8,}$/.test(z.val)))) return ok
-      }
-    }
+    if (await bareSame()) return ok
     return no('아직 안 배운 개인 화면')
   }
 }

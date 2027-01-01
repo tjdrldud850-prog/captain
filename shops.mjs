@@ -75,3 +75,29 @@ export function shopC(port) {
     J(w, {}, 404)
   })
 }
+
+// 라) 대부분 공개 자료인 사이트 — 첫 화면은 모두에게 같고, 로그인은 머리글로 한다
+export function shopD(port) {
+  const T = {}, me = r => T[(r.headers.authorization || '').replace('Bearer ', '')], rate = {}
+  const links = ['inter:wght@300', 'icons@7.2.3', 'chart@4.1.0', 'font@2'].map(x => `<link rel="stylesheet" href="https://cdn.example/${x}.css">`).join('')
+  const doc = t => `<!doctype html><html><head>${links}</head><body><h1>${t}</h1><p>문의 help@portal.example</p></body></html>`
+  return serve(port, async (r, w, u) => {
+    const p = u.pathname; let x
+    if (p === '/auth/login') { const b = JSON.parse(await body(r)), t = P.find(a => a.email === b.email); if (!t) return J(w, {}, 401); const k = randomBytes(12).toString('hex'); T[k] = t; return J(w, { token: k }) }
+    if (p === '/') return H(w, `<!doctype html><html><head>${links}<script src="/main.js"></script></head><body><div id="app"></div></body></html>`)
+    if (p === '/main.js') { w.writeHead(200, { 'content-type': 'text/javascript' }); return w.end('const a=1;'.repeat(9000)) }
+    if (/^\/(guide|privacy)$/.test(p)) return H(w, doc(p))
+    if (p === '/robots.txt') { w.writeHead(200, { 'content-type': 'text/plain' }); return w.end('# help@portal.example\nUser-agent: *') }
+    if (x = /^\/api\/items\/(\d+)$/.exec(p)) return J(w, { id: +x[1], title: '별 ' + x[1], creator_id: 3 })
+    if (x = /^\/api\/items\/(\d+)\/top$/.exec(p)) return J(w, { user_id: 5, nick: '1등' })
+    const m = me(r)
+    if (x = /^\/api\/items\/(\d+)\/rating$/.exec(p)) return J(w, { average: 4, mine: m ? m.id : null })
+    if (p === '/api/requests') return J(w, { items: u.searchParams.get('mine') && m?.id === 4 ? [{ id: 9, text: '고쳐 주세요' }] : [] })
+    if (!m) return J(w, { error: 'auth' }, 401)
+    if (p === '/auth/me') return J(w, { id: m.id, email: m.email, nickname: m.name })
+    if (p === '/api/notes') return J(w, { notes: [{ id: 700 + m.id, text: '내 메모 ' + m.id }] })
+    if (x = /^\/api\/notes\/(\d+)$/.exec(p)) return J(w, { id: +x[1], text: '비밀 메모 ' + (x[1] - 700) })           // 구멍
+    if (x = /^\/api\/inbox\/(\d+)$/.exec(p)) return J(w, { user_id: +x[1], text: '비밀 편지 ' + x[1] })              // 구멍, 배운 적 없음
+    J(w, {}, 404)
+  })
+}

@@ -1,4 +1,4 @@
-import { shopA, shopB, shopC } from './shops.mjs'
+import { shopA, shopB, shopC, shopD } from './shops.mjs'
 import { Captain } from './captain.mjs'
 const U = ['', 'kim', 'lee', 'park', 'choi', 'kim2', 'jung']; U[90] = 'staff'
 const uid = (c, i) => ({ r: 'b7b7b7b7-1111-4111-8111-00000000000', f: 'c9c9c9c9-2222-4222-8222-00000000000' })[c] + i
@@ -17,6 +17,10 @@ const defs = {
     walk: i => ['/v1/account', '/v1/feed', '/v1/rooms', '/v1/rooms/' + uid('r', i), '/v1/rooms/' + uid('r', i + 4), '/v1/files', '/v1/files/' + uid('f', i)],
     good: [[3, 1], [3, 3], [4, 2], [4, 3], [5, 4], [5, 6], [6, 4], [6, 5]].map(([i, k]) => [i, '/v1/rooms/' + uid('r', k)]).concat([3, 4, 5, 6].flatMap(i => [[i, '/v1/account'], [i, '/v1/feed'], [i, '/v1/rooms'], [i, '/v1/files'], [i, '/v1/files/' + uid('f', i)]]), [[0, '/v1/feed']]), known: [],
     bad: [[3, '/v1/rooms/' + uid('r', 2)], [3, '/v1/rooms/' + uid('r', 4)], [3, '/v1/files/' + uid('f', 4)], [5, '/v1/files/' + uid('f', 1)]] },
+  D: { shop: shopD, port: 8644, login: async (b, e) => { const r = await fetch(b + '/auth/login', { method: 'POST', body: JSON.stringify({ email: e }) }); return { authorization: 'Bearer ' + (await r.json()).token } },
+    walk: i => ['/', '/main.js', '/auth/me', '/api/items/1', '/api/items/2', '/api/items/1/rating', '/api/requests?mine=1', '/api/notes', `/api/notes/${700 + i}`],
+    good: [...[3, 4, 5, 0].flatMap(i => ['/', '/main.js', '/api/items/7', '/api/items/3/rating', '/api/items/4/rating', '/api/items/5/rating', '/api/items/6/rating', '/api/items/7/rating', '/api/items/3/top', '/api/requests?mine=1', '/guide', '/privacy', '/robots.txt'].map(p => [i, p])), ...[3, 4, 5].flatMap(i => [[i, '/auth/me'], [i, '/api/notes'], [i, `/api/notes/${700 + i}`]])], known: [],
+    bad: [[3, '/api/notes/704'], [3, '/api/inbox/4'], [5, '/api/notes/701']], bystander: [[4, '/auth/me'], [4, '/api/notes/704'], [0, '/main.js'], [0, '/guide'], [0, '/api/items/3/rating']] },
 }
 let fail = 0
 for (const [n, d] of Object.entries(defs)) {
@@ -33,6 +37,7 @@ for (const [n, d] of Object.entries(defs)) {
   for (const [i, p] of d.good) { const r = await get(i, p); r.ok ? g++ : wrong.push(`손님을 막음 ${i} ${p} ${c.log.at(-1)?.why}`) }
   for (const i of [3, 4]) { const k = c.log.length; delete H[i]; await get(i, '/'); if (c.log.length > k && c.log.at(-1).route.includes('login')) wrong.push('로그인을 막음 ' + c.log.at(-1).why); c.reset() }
   for (const [i, p, t] of d.bad) { const r = await get(i, p); r.headers.get('x-captain') === 'blocked' ? x++ : wrong.push(`놓침 ${i} ${p} ${r.status} ${t || ''}`) }
+  if (d.bystander) { c.reset(); for (let k = 711; k < 719; k++) await get(3, '/api/notes/' + k); if ((await get(3, '/api/notes/703')).ok) wrong.push('도둑이 안 잠김'); for (const [i, p] of d.bystander) if (!(await get(i, p)).ok) wrong.push(`엉뚱한 손님까지 잠김 ${i} ${p}`); if (!(await get(3, '/main.js')).ok) wrong.push('잠긴 손님에게 공개 화면까지 막음'); c.reset() }
   const kn = []; for (const [i, p, t] of d.known) kn.push(`${t}: ${(await get(i, p)).ok ? '통과' : '막힘'}`)
   console.log(`정상 ${g}/${d.good.length} 통과 · 훔치기: 캡틴 끔 ${open}/${d.bad.length} 샘 → 켬 ${x}/${d.bad.length} 막음`); for (const w of [...wrong, ...kn]) console.log('  -', w); fail += wrong.length
   if (/@example|010-\d{4}|김철수|박민수/.test(JSON.stringify([c.rules, c.log]))) { console.log('  - 규칙/기록에 손님 정보가 남음'); fail++ }
