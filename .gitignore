@@ -1,0 +1,4 @@
+captain.json
+*.log
+lab/tmp/
+node_modules/

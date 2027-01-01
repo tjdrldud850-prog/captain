@@ -1,0 +1,11 @@
+{
+  "name": "captain",
+  "version": "0.1.0",
+  "description": "A gate for the way out: stops your site from handing one customer's data to another.",
+  "type": "module",
+  "bin": { "captain": "app.mjs" },
+  "scripts": { "start": "node app.mjs", "test": "sh check.sh" },
+  "engines": { "node": ">=18.17" },
+  "license": "MIT",
+  "private": true
+}
