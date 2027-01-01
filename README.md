@@ -43,7 +43,7 @@ Visitors must reach your site through Captain's gate (port 8650), and your site'
 - **Receipt:** if the page names no owner, its number must appear in that person's own list.
 - **Unknown door:** a personal page Captain never learned, opened by number, is held. Pages that look the same without signing in pass.
 - **Changes:** before passing on an edit or delete, Captain checks that the item belongs to the visitor.
-- **Lock:** five different catches in ten minutes lock personal pages for that visitor for ten minutes.
+- **Lock:** five different catches in ten minutes lock personal pages and edits for that signed-in person for ten minutes. Visitors who aren't signed in are never locked, because many can share one address. Each theft is still stopped on its own.
 
 Rules and logs hold page addresses and field names, not customer data. The optional log file also holds IP addresses.
 

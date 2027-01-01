@@ -106,6 +106,7 @@ export class Captain {
         w.end(html ? '<!doctype html><meta charset="utf-8"><title>내보내지 않았습니다</title><p>본인 정보가 아니라서 내보내지 않았습니다.<br>Not released: this does not belong to you.</p>' : JSON.stringify({ error: 'not_yours', message: '본인 정보가 아니라서 내보내지 않았습니다. / Not released: this does not belong to you.' })); return true
       }
       const wantsHtml = /html/.test(r.headers.accept || '')
+      if (live && (rt.odd || !/^(GET|HEAD|OPTIONS)$/.test(r.method))) r.cap = this.tag(r, await this.identity(r.headers))
       if (live && rt.odd && stop('수상한 주소 꼴', wantsHtml)) return
       // 남의 것을 고치거나 지우려는 요청은 가게에 넘기기 전에 본다
       if (live && !/^(GET|HEAD|OPTIONS)$/.test(r.method)) { const v = await this.before(r, rt, body.toString()); if (!v.ok && stop(v.why, wantsHtml)) return }
@@ -167,6 +168,20 @@ export class Captain {
       const sameView = (x, y) => JSON.stringify(x.ls.filter(z => !isLayout(z)).map(z => [z.path, z.val])) === JSON.stringify(y.ls.filter(z => !isLayout(z)).map(z => [z.path, z.val]))
       const isLayout = z => /header|nav/.test(z.path)
       const shared = A.filter(x => B.some(y => y.url === x.url)), pairSame = shared.length && shared.every(x => sameView(x, B.find(y => y.url === x.url)))
+      // 번호 붙은 문을 둘이 똑같이 열었을 때: 그렇다고 누구나 봐도 되는 것은 아니다
+      const both = [...A, ...B].filter(x => x.r.ids.length && shared.some(y => y.url === x.url))
+      if (both.length && shared.length === A.length || both.length && B.every(y => A.some(x => x.url === y.url))) {
+        let own = null
+        for (const k of best.keys.filter(k => k.rank === 3)) for (const path of new Set(both.flatMap(x => x.ls.map(z => z.path)))) {
+          if (own || path.includes('[]') || !(OWNER.test(path) || MAIL.test(k.A))) continue
+          const vals = x => x.ls.filter(z => z.path === path).map(z => z.val), all = [...A, ...B]
+          if (all.every(x => vals(x).length && vals(x).every(v => v === k.A || v === k.B)) && shared.every(x => String(vals(x)) === String(vals(B.find(y => y.url === x.url))))) own = { path, key: k.path, score: 3, weak: false }
+        }
+        if (own) { R[sig] = { kind: 'owned', owner: own, ticket: null, staff: !!S.length && !!role, hole: true, paths: [...new Set([...A, ...B].flatMap(x => x.ls.filter(z => pii(z.val).length).map(z => z.path)))] }; ask.push({ sig, url: both[0].url }); continue }
+        // 주인 칸이 없는데 로그인해야만 열리면, 대답을 듣기 전까지 잡아 둔다
+        const closed = await this.ask(both[0].url, Captain.bare(both[0].headers)).then(x => x.status >= 300, () => true)
+        if (closed && !both[0].ls.some(z => z.empty)) { R[sig] = { kind: 'unknown', hole: true }; ask.push({ sig, url: both[0].url }); continue }
+      }
       const hollow = A.some(x => x.ls.some(z => z.empty)) && A[0]?.r.ids.length > 0
       if (pairSame && shared.length === A.length && !hollow) { R[sig] = { kind: A.some(x => x.ls.some(z => !z.empty)) && !A.some(x => x.ls.some(z => z.empty && /^\$(\.(data|items|list|results?|rows|records|content))?\[\]$/.test(z.path))) ? 'public' : 'unknown', paths: [...new Set(A.flatMap(x => x.ls.filter(z => pii(z.val).length).map(z => z.path)))] }; continue }   // 둘 다 빈 목록이면 아직 모른다
       if (A.length && B.length && A[0].r.ids.length && shared.length === A.length && B.every(y => A.some(x => x.url === y.url))) {
@@ -202,7 +217,8 @@ export class Captain {
         if (ticket) break }
       const paths = [...new Set(own.flatMap(x => x.ls.filter(z => pii(z.val).length).map(z => z.path)))]
       R[sig] = { kind: self ? 'self' : 'owned', paths, owner, ticket, staff: !!S.length && !!role, hole: cross.some(c => c.open) }
-      if (!self && R[sig].hole) ask.push({ sig, q: `${sig} — 남이 봐도 되는 건가요?` })
+      if (!self && A.length && [...A, ...B].every(x => /\.(js|mjs|css|png|jpe?g|webp|svg|gif|ico|woff2?)$/.test(x.r.path)) && !owner) { R[sig] = { kind: 'public', paths }; continue }
+      if (!self && R[sig].hole) ask.push({ sig, url: (A[0] || B[0]).url })
       if (!self && !owner && !ticket) R[sig].kind = 'unknown'
     }
     this.rules = { me: { url: best.url, sig: best.sig, keys: best.keys.map(k => ({ path: k.path, rank: k.rank })) }, role, R, open: [...open] }; this.seen = []
@@ -274,7 +290,7 @@ export class Captain {
       return ok
     }
     let same; const bareSame = async () => same ??= await this.asStranger(r, a, text, ls, who)
-    if (this.locked(tag) && !/^(text\/(css|javascript)|application\/javascript|image\/|font\/)/.test(a.type) && !(get && !foreign().length && await bareSame())) return no('잠긴 손님')
+    if (who && this.locked(tag) && !/^(text\/(css|javascript)|application\/javascript|image\/|font\/)/.test(a.type) && !(get && !foreign().length && await bareSame())) return no('잠긴 손님')
     if (get && rule?.kind === 'common' && (!rule.only || rule.only.includes(hash(rt.ids.join())))) return foreign().length ? no('못 보던 칸에 남의 연락처') : ok
     if (rule?.kind === 'staff') return no('직원만 보는 곳')
     if (get && (rule?.kind === 'owned' || rule?.kind === 'self')) {
