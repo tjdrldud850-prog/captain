@@ -74,7 +74,17 @@ Another, hostile shop throws 41 tricks at Captain. One still works: see the firs
 - GraphQL has not been tested.
 - It asks your site extra questions, so personal pages cause more than one request.
 
-Found a way through? Please open an issue, and use made-up data in the example.
+## When one gets hit, the rest don't
+
+Captain gets stronger with every attack it takes. When someone reports a way through, we fix Captain and add that attack to the tests. Anyone who updates is safe from the same trick.
+
+That is how it grew. On its first day, 20 of 31 attacks got through, and each one led to a fix. Raise your own Captain the same way:
+
+1. Attack Captain on a test site. Only attack sites you own or have permission to test.
+2. If something gets through, add that attack to `attack.mjs`.
+3. Fix Captain and run `sh check.sh` to make sure it still stops everything it stopped before.
+
+You can keep your changes to yourself. If you'd like to share, open an [issue](https://github.com/tjdrldud850-prog/captain/issues) or a pull request. You don't need a fix; a description of the attack is enough. Describe only the method, and leave out real site addresses and customer data.
 
 ## License
 
